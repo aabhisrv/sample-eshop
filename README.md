@@ -23,7 +23,13 @@ Clicking Checkout saves the order in `localStorage`, empties the cart and opens 
 { event: 'purchase', ecommerce: { transaction_id, value, shipping, currency: 'INR', items: [...] } }
 ```
 
-No tag manager or pixel is installed. Add your Google Tag Manager, GA4 or ad-platform snippet to the pages and trigger on that event, or simply on the `thank-you.html` page view.
+Every page loads an Adobe Experience Platform Tags (Launch) **development** library in the `<head>`:
+
+```html
+<script src="https://assets.adobedtm.com/c707d339a7cd/29c2718fde23/launch-030ae673bfe2-development.min.js" async></script>
+```
+
+That file only exists once a library has been built for the Development environment in Adobe Tags; until then the browser console shows a 404 for it and the shop works normally. Rules can fire on the `purchase` event in `window.dataLayer` or on the `thank-you.html` page view. For a production setup, swap in the production embed code from the Adobe property's Environments tab.
 
 ## Run it
 
