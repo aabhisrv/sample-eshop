@@ -82,6 +82,94 @@
     });
   }
 
+  /* ---------------- orders (sample checkout) ----------------
+     Checkout saves the order here, empties the cart and opens thank-you.html.
+     The thank-you page pushes one GA4-style "purchase" event to window.dataLayer
+     per order, so tag managers and pixels can be wired up for training. */
+  const ORDER_KEY = 'ember-clay-last-order';
+  const ORDER_ID = /^EC-\d{6}-\d{4}$/;
+
+  const shippingFor = (sub) => (sub >= S.freeShippingFrom ? 0 : S.shippingFee);
+
+  function saveOrder(order) {
+    try { localStorage.setItem(ORDER_KEY, JSON.stringify(order)); } catch (e) { /* storage blocked */ }
+  }
+
+  function placeOrder(items) {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const id = `EC-${String(now.getFullYear()).slice(2)}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const lines = items.map((i) => ({ id: i.id, glaze: i.glaze, qty: i.qty, price: byId(i.id).price }));
+    const subtotal = lines.reduce((s, l) => s + l.price * l.qty, 0);
+    const shipping = shippingFor(subtotal);
+    const order = { id, placed: now.toISOString(), lines, subtotal, shipping, total: subtotal + shipping, currency: S.currency, tracked: false };
+    saveOrder(order);
+    return order;
+  }
+
+  function readOrder() {
+    let o;
+    try { o = JSON.parse(localStorage.getItem(ORDER_KEY) || 'null'); } catch (e) { return null; }
+    if (!o || typeof o.id !== 'string' || !ORDER_ID.test(o.id) || !Array.isArray(o.lines)) return null;
+    o.lines = o.lines
+      .filter((l) => l && byId(l.id) && byId(l.id).glazes.includes(l.glaze) && Number.isInteger(l.qty) && l.qty > 0)
+      .map((l) => ({ id: l.id, glaze: l.glaze, qty: Math.min(l.qty, S.maxQty), price: Number.isFinite(l.price) ? l.price : byId(l.id).price }));
+    if (!o.lines.length) return null;
+    o.subtotal = o.lines.reduce((s, l) => s + l.price * l.qty, 0);
+    o.shipping = shippingFor(o.subtotal);
+    o.total = o.subtotal + o.shipping;
+    o.currency = S.currency;
+    const placed = new Date(o.placed);
+    o.placed = Number.isNaN(placed.getTime()) ? new Date().toISOString() : placed.toISOString();
+    o.tracked = o.tracked === true;
+    return o;
+  }
+
+  function addWorkingDays(date, n) {
+    const d = new Date(date);
+    while (n > 0) {
+      d.setDate(d.getDate() + 1);
+      if (d.getDay() !== 0 && d.getDay() !== 6) n -= 1;
+    }
+    return d;
+  }
+
+  function etaRange(placed) {
+    const a = addWorkingDays(placed, 6);
+    const b = addWorkingDays(placed, 9);
+    const dm = { day: 'numeric', month: 'short' };
+    if (a.getMonth() === b.getMonth()) return `${a.getDate()} to ${b.toLocaleDateString(S.locale, dm)}`;
+    return `${a.toLocaleDateString(S.locale, dm)} to ${b.toLocaleDateString(S.locale, dm)}`;
+  }
+
+  function trackPurchase(order) {
+    if (order.tracked) return;
+    window.dataLayer = window.dataLayer || [];
+    window.dataLayer.push({ ecommerce: null });
+    window.dataLayer.push({
+      event: 'purchase',
+      ecommerce: {
+        transaction_id: order.id,
+        value: order.subtotal,
+        shipping: order.shipping,
+        currency: order.currency,
+        items: order.lines.map((l) => {
+          const p = byId(l.id);
+          return {
+            item_id: p.id,
+            item_name: p.name,
+            item_category: S.categories[p.category].name,
+            item_variant: S.glazes[l.glaze].name,
+            price: l.price,
+            quantity: l.qty
+          };
+        })
+      }
+    });
+    order.tracked = true;
+    saveOrder(order);
+  }
+
   function clampQty(v) {
     const n = parseInt(v, 10);
     if (!Number.isFinite(n) || n < 1) return 1;
@@ -373,7 +461,7 @@
       }).join('');
 
       const sub = cart.subtotal();
-      const ship = sub >= S.freeShippingFrom ? 0 : S.shippingFee;
+      const ship = shippingFor(sub);
       const left = Math.max(0, S.freeShippingFrom - sub);
       $('#sum-sub').textContent = fmt(sub);
       $('#sum-ship').textContent = ship ? fmt(ship) : 'Free';
@@ -410,12 +498,63 @@
     });
 
     $('#checkout').addEventListener('click', () => {
-      const d = $('#demo-dialog');
-      if (d && typeof d.showModal === 'function') d.showModal();
-      else window.alert('This is a sample shop, so checkout is switched off.');
+      const items = cart.read();
+      if (!items.length) return;
+      const order = placeOrder(items);
+      cart.write([]);
+      location.href = `thank-you.html?order=${encodeURIComponent(order.id)}`;
     });
 
     renderCart();
+  }
+
+  /* ---------------- thank-you ---------------- */
+  function initThanks() {
+    const raw = new URLSearchParams(location.search).get('order') || '';
+    const urlId = ORDER_ID.test(raw) ? raw : null;
+    let order = readOrder();
+    if (order && urlId && order.id !== urlId) order = null;
+
+    const bought = new Set(order ? order.lines.map((l) => l.id) : []);
+    $('#thanks-suggest').innerHTML = S.products
+      .filter((p) => !bought.has(p.id))
+      .sort((a, b) => S.featured.indexOf(b.id) - S.featured.indexOf(a.id))
+      .slice(0, 4)
+      .map(card)
+      .join('');
+
+    if (!order && !urlId) {
+      $('#no-order').hidden = false;
+      document.title = `No recent order | ${S.name}`;
+      return;
+    }
+
+    $('#order-done').hidden = false;
+    $('#order-id').textContent = order ? order.id : urlId;
+    if (!order) {
+      // Order number arrived in the URL but this browser holds no details (e.g. storage blocked).
+      $('#order-summary').hidden = true;
+      $('#order-date-wrap').hidden = true;
+      $('#order-eta-wrap').hidden = true;
+      return;
+    }
+
+    const placed = new Date(order.placed);
+    $('#order-date').textContent = placed.toLocaleDateString(S.locale, { day: 'numeric', month: 'short', year: 'numeric' });
+    $('#order-eta').textContent = etaRange(placed);
+    $('#order-lines').innerHTML = order.lines.map((l) => {
+      const p = byId(l.id);
+      return `<li class="order-line">
+  <img src="${img(p, l.glaze)}" alt="" width="800" height="800">
+  <div><b>${esc(p.name)}</b><span>${esc(S.glazes[l.glaze].name)} glaze · Qty ${l.qty}</span></div>
+  <span class="price">${fmt(l.price * l.qty)}</span>
+</li>`;
+    }).join('');
+    $('#os-sub').textContent = fmt(order.subtotal);
+    $('#os-ship').textContent = order.shipping ? fmt(order.shipping) : 'Free';
+    $('#os-total').textContent = fmt(order.total);
+
+    trackPurchase(order);
   }
 
   /* ---------------- boot ---------------- */
@@ -426,6 +565,7 @@
     if (page === 'shop') initShop();
     if (page === 'product') initProduct();
     if (page === 'cart') initCart();
+    if (page === 'thanks') initThanks();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
