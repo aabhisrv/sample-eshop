@@ -44,6 +44,8 @@ then visit http://localhost:8131.
 
 Forms (newsletter, contact) and checkout are demo-only: nothing is sent and no payment is taken.
 
+**Caching:** GitHub Pages lets browsers keep files for 10 minutes, so every page links its CSS and JS with a version tag, for example `js/main.js?v=3db328a8`. Whenever you change `css/styles.css` or a file in `js/`, change that file's `?v=` value in all six HTML files (any new value works). Otherwise visitors can get a new page running an old script.
+
 ## Adding a product
 
 1. Add an entry to `products` in `js/products.js`.
